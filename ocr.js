@@ -2,16 +2,17 @@
 /**
  * 모두의 약설명 - OCR 엔진
  * 한국어 + 영어 인식
- * 초기화 중복 방지 및 이미지 전처리 적용
+ * 클래스 이름 충돌 방지 및 초기화 중복 방지
  */
 
-class OCREngine {
+class OCREngineClass {
   constructor() {
     this.worker = null;
     this.workerPromise = null;
     this.progressCallback = null;
   }
 
+  // OCR 엔진 초기화
   async initWorker(onProgress) {
     if (this.worker) return this.worker;
 
@@ -19,7 +20,6 @@ class OCREngine {
       this.progressCallback = onProgress;
     }
 
-    // 초기화가 진행 중이면 기존 Promise를 기다림
     if (!this.workerPromise) {
       this.workerPromise = (async () => {
         if (
@@ -32,7 +32,7 @@ class OCREngine {
         }
 
         const worker = await Tesseract.createWorker(
-          ["kor", "eng"],
+          "kor+eng",
           1,
           {
             logger: (message) => {
@@ -45,7 +45,6 @@ class OCREngine {
 
         this.worker = worker;
         return worker;
-
       })().catch((error) => {
         this.worker = null;
         this.workerPromise = null;
@@ -79,11 +78,8 @@ class OCREngine {
 
     await new Promise((resolve, reject) => {
       image.onload = resolve;
-
       image.onerror = () => {
-        reject(
-          new Error("이미지를 불러오지 못했습니다.")
-        );
+        reject(new Error("이미지를 불러오지 못했습니다."));
       };
 
       if (!(source instanceof HTMLImageElement)) {
@@ -98,52 +94,31 @@ class OCREngine {
   async preprocessImage(source) {
     const image = await this.loadImage(source);
 
-    const originalWidth =
-      image.naturalWidth || image.width;
+    const width = image.naturalWidth || image.width;
+    const height = image.naturalHeight || image.height;
 
-    const originalHeight =
-      image.naturalHeight || image.height;
-
-    if (!originalWidth || !originalHeight) {
+    if (!width || !height) {
       throw new Error("이미지 크기를 확인할 수 없습니다.");
     }
 
-    // 작은 이미지는 확대하고 너무 큰 이미지는 축소
     const scale = Math.min(
       2,
-      2200 / Math.max(originalWidth, originalHeight)
+      2200 / Math.max(width, height)
     );
 
     const canvas = document.createElement("canvas");
 
-    canvas.width = Math.max(
-      1,
-      Math.round(originalWidth * scale)
-    );
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
 
-    canvas.height = Math.max(
-      1,
-      Math.round(originalHeight * scale)
-    );
-
-    const context = canvas.getContext(
-      "2d",
-      { willReadFrequently: true }
-    );
+    const context = canvas.getContext("2d");
 
     if (!context) {
-      throw new Error("이미지 처리 공간을 만들지 못했습니다.");
+      throw new Error("이미지를 처리할 수 없습니다.");
     }
 
-    // 흰색 배경 적용
     context.fillStyle = "#ffffff";
-
-    context.fillRect(
-      0,
-      0,
-      canvas.width,
-      canvas.height
-    );
+    context.fillRect(0, 0, canvas.width, canvas.height);
 
     context.drawImage(
       image,
@@ -153,7 +128,6 @@ class OCREngine {
       canvas.height
     );
 
-    // 회색조 변환 및 대비 보정
     const imageData = context.getImageData(
       0,
       0,
@@ -185,34 +159,23 @@ class OCREngine {
     return canvas;
   }
 
-  // OCR 인식 실행
+  // OCR 인식
   async recognize(source, onProgress) {
     this.progressCallback = onProgress || null;
 
     try {
       const worker = await this.initWorker(onProgress);
 
-      if (onProgress) {
-        this.progressCallback = onProgress;
-      }
-
-      // 전처리된 이미지로 인식
       const processedImage =
         await this.preprocessImage(source);
 
-      const result = await worker.recognize(
-        processedImage
-      );
+      const result = await worker.recognize(processedImage);
 
-      const text = (
-        result.data.text || ""
-      ).trim();
+      const text = (result.data.text || "").trim();
 
       return {
         rawText: text,
-
-        confidence:
-          result.data.confidence ?? 0,
+        confidence: result.data.confidence ?? 0,
 
         lines: result.data.lines
           ? result.data.lines
@@ -275,7 +238,7 @@ class OCREngine {
   }
 }
 
-// 브라우저 전역 객체 등록
+// 전역 객체 등록
 if (typeof window !== "undefined") {
-  window.OCREngine = new OCREngine();
+  window.OCREngine = new OCREngineClass();
 }
