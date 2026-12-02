@@ -1,4 +1,3 @@
-
 /**
  * AI 의약품 정보 쉬운 설명 서비스
  * 메인 애플리케이션 컨트롤러
@@ -9,6 +8,10 @@ const AppState = {
   selectedMedicine: null,
   analysisResult: null,
   ocrRawText: "",
+  ocrMatchedMedicines: [],
+  ocrDetectedDrugLines: [],
+  activeMultiMedicines: [],
+  showAllQuickMeds: false,
   isSpeaking: false,
   speechUtterance: null
 };
@@ -29,9 +32,6 @@ document.addEventListener("DOMContentLoaded", () => {
   updateApiStatusBadge();
   setupMedicalTermClickDelegation();
   setupDragAndDrop();
-
-  // 기본 의약품을 자동 선택하지 않음.
-  // OCR에서 인식한 처방전의 약품 정보와 혼동되는 것을 방지.
 });
 
 // ============================================================
@@ -175,14 +175,39 @@ function toggleTTS() {
 // 4. 의약품 목록
 // ============================================================
 
+function toggleShowAllQuickMedicines() {
+  AppState.showAllQuickMeds = !AppState.showAllQuickMeds;
+  renderQuickMedicines();
+}
+
 function renderQuickMedicines() {
   const container = document.getElementById("quick-medicines-grid");
+  const toggleBtn = document.getElementById("btn-toggle-all-medicines");
+  const countBadge = document.getElementById("home-db-count-badge");
 
   if (!container || typeof MEDICINE_DATABASE === "undefined") {
     return;
   }
 
-  container.innerHTML = MEDICINE_DATABASE.map(med => {
+  const totalCount = MEDICINE_DATABASE.length;
+  if (countBadge) {
+    countBadge.innerText = `식약처 · 드럭인포 공식 연계 (${totalCount}종 탑재)`;
+  }
+
+  const featured =
+    typeof getFeaturedMedicines === "function"
+      ? getFeaturedMedicines()
+      : MEDICINE_DATABASE.slice(0, 10);
+
+  const listToRender = AppState.showAllQuickMeds ? MEDICINE_DATABASE : featured;
+
+  if (toggleBtn) {
+    toggleBtn.innerText = AppState.showAllQuickMeds
+      ? "대표 10종만 간단히 보기"
+      : `등록된 전체 의약품 더 보기 (${totalCount}종)`;
+  }
+
+  container.innerHTML = listToRender.map(med => {
     const shortName = med.itemName.split("(")[0];
 
     const subName = med.itemName.includes("(")
@@ -195,12 +220,12 @@ function renderQuickMedicines() {
         <div>
           <div class="flex items-center justify-between mb-1">
             <span class="text-[11px] font-bold px-1.5 py-0.5 rounded bg-sky-50 text-sky-700">
-              ${med.category.split("·")[0]}
+              ${med.category.split("·")[0].split("(")[0]}
             </span>
-            <span class="text-[10px] text-slate-400">${med.entpName}</span>
+            <span class="text-[10px] text-slate-400 truncate max-w-[90px]">${med.entpName}</span>
           </div>
           <h4 class="font-bold text-sm text-slate-800">${shortName}</h4>
-          <p class="text-[11px] text-slate-500">${subName}</p>
+          <p class="text-[11px] text-slate-500 truncate">${subName}</p>
         </div>
         <div class="mt-2.5 pt-2 border-t border-slate-100 text-xs text-sky-600 font-semibold">
           쉬운 설명 보기
@@ -218,6 +243,7 @@ function handleQuickSelect(medId) {
   const med = getMedicineById(medId);
 
   if (med) {
+    AppState.activeMultiMedicines = [];
     selectMedicine(med, true);
   }
 }
@@ -263,26 +289,31 @@ function handleNameSearchInput(value) {
     return;
   }
 
-  const results = searchMedicineDatabase(value);
+  const trimmed = value.trim();
+  const results = searchMedicineDatabase(trimmed);
+
+  list.classList.remove("hidden");
 
   if (!results.length) {
-    list.classList.remove("hidden");
     list.innerHTML = `
-      <div class="p-3 text-xs text-slate-500 text-center">
-        일치하는 의약품이 없습니다.
+      <div onclick="executeSearch()" class="p-3.5 hover:bg-amber-50 cursor-pointer transition text-center space-y-1">
+        <div class="text-xs font-bold text-amber-800">
+          데이터베이스에 없는 약물입니다. 다른 사이트를 참고해주십시오.
+        </div>
+        <div class="text-[11px] text-slate-500">
+          클릭하거나 검색 버튼을 누르시면 의약품안전나라 · 드럭인포 · 약학정보원 바로가기를 안내합니다.
+        </div>
       </div>
     `;
     return;
   }
 
-  list.classList.remove("hidden");
-
-  list.innerHTML = results.slice(0, 5).map(item => `
+  list.innerHTML = results.slice(0, 10).map(item => `
     <div onclick="selectMedicineFromSearch('${item.id}')"
       class="p-3 hover:bg-sky-50 cursor-pointer transition">
       <div class="font-bold text-sm text-slate-800">${item.itemName}</div>
       <div class="text-xs text-slate-500">
-        ${item.entpName} | ${item.category}
+        ${item.entpName} | ${item.category} | ${item.ingredients}
       </div>
     </div>
   `).join("");
@@ -293,6 +324,7 @@ function selectMedicineFromSearch(medId) {
 
   if (med) {
     document.getElementById("autocomplete-list").classList.add("hidden");
+    AppState.activeMultiMedicines = [];
     selectMedicine(med, true);
   }
 }
@@ -314,16 +346,59 @@ function executeSearch() {
     return;
   }
 
+  document.getElementById("autocomplete-list").classList.add("hidden");
+  AppState.activeMultiMedicines = [];
+
   const results = searchMedicineDatabase(query);
 
   if (results.length > 0) {
-    document.getElementById("autocomplete-list").classList.add("hidden");
     selectMedicine(results[0], true);
   } else {
-    if (confirm(`'${query}'에 대한 정보가 없습니다. AI 분석을 수행할까요?`)) {
-      analyzeCustomQuery(query);
-    }
+    showUnregisteredDrugResult(query);
   }
+}
+
+/**
+ * 데이터베이스에 없는 약물일 때 명확한 안내 문구 및 공식 사이트 링크 표시
+ */
+function showUnregisteredDrugResult(drugName) {
+  const searchKeyword =
+    typeof stripFormulationSuffix === "function"
+      ? (stripFormulationSuffix(drugName) || drugName)
+      : drugName;
+
+  const externalSources =
+    typeof buildDrugSources === "function"
+      ? buildDrugSources(searchKeyword)
+      : {
+          nedrug: "https://nedrug.mfds.go.kr/searchDrug",
+          drugInfo: `https://www.druginfo.co.kr/search/search_result.aspx?product=${encodeURIComponent(searchKeyword)}`,
+          healthKr: `https://www.health.kr/searchDrug/search_total_result.asp?search_word=${encodeURIComponent(searchKeyword)}`
+        };
+
+  const notFoundResult = {
+    isUnregistered: true,
+    isLiveModel: false,
+    modelLabel: "미등록 의약품 안내",
+    summary: "데이터베이스에 없는 약물입니다. 다른 사이트를 참고해주십시오.",
+    keyEffects: [
+      `입력하신 '${drugName}'은(는) 현재 내장된 의약품 데이터베이스에 등록되어 있지 않습니다.`,
+      "상단의 [공식 상세 조회] 버튼(의약품안전나라, 드럭인포, 약학정보원)을 누르시면 해당 약품의 허가 정보와 효능·용법을 확인하실 수 있습니다."
+    ],
+    safeDosage: "데이터베이스에 없는 약물입니다. 병원·약국의 복약지도서나 의약품안전나라·약학정보원 등 다른 공식 사이트를 참고해주십시오.",
+    warnings: [
+      "데이터베이스에 없는 약물입니다. 임의로 복용하지 마시고 다른 사이트(의약품안전나라, 약학정보원, 드럭인포)를 참고하거나 의사·약사에게 문의해주십시오."
+    ],
+    termsExplained: [],
+    externalSources
+  };
+
+  AppState.selectedMedicine = null;
+  AppState.analysisResult = notFoundResult;
+
+  navigateTo("result");
+  renderResult(notFoundResult, null, drugName);
+  renderCompareView(notFoundResult, null, drugName);
 }
 
 function fillSampleSentence() {
@@ -343,6 +418,7 @@ async function executeCustomTextAnalysis() {
     return;
   }
 
+  AppState.activeMultiMedicines = [];
   await analyzeCustomQuery(text);
 }
 
@@ -356,15 +432,16 @@ async function analyzeCustomQuery(text) {
 
   try {
     const result = await window.AIService.analyzeAndSimplify({
-      medicineName: text.substring(0, 40),
+      medicineName: "직접 입력 설명서 문장",
       queryText: text,
-      medicineObj: null
+      medicineObj: null,
+      isCustomText: true
     });
 
     AppState.selectedMedicine = null;
     AppState.analysisResult = result;
 
-    renderResult(result, null);
+    renderResult(result, null, "설명서 문장 분석");
     renderCompareView(result, null, text);
 
   } catch (error) {
@@ -373,8 +450,12 @@ async function analyzeCustomQuery(text) {
   }
 }
 
-async function selectMedicine(med, shouldNavigate = true) {
+async function selectMedicine(med, shouldNavigate = true, multiMedicines = null) {
   AppState.selectedMedicine = med;
+
+  if (Array.isArray(multiMedicines)) {
+    AppState.activeMultiMedicines = multiMedicines;
+  }
 
   if (shouldNavigate) {
     navigateTo("result");
@@ -388,7 +469,8 @@ async function selectMedicine(med, shouldNavigate = true) {
       medicineName: med.itemName,
       queryText:
         `${med.officialDoc.efficacy} ${med.officialDoc.dosage}`,
-      medicineObj: med
+      medicineObj: med,
+      isCustomText: false
     });
 
     AppState.analysisResult = result;
@@ -409,29 +491,94 @@ function showLoadingResult(message) {
   document.getElementById("result-summary").innerHTML = `
     <div class="flex items-center gap-3 text-sky-700 py-4 text-base">
       <div class="animate-spin rounded-full h-6 w-6 border-b-2 border-sky-600"></div>
-      <span>${message}</span>
+      <span>${escapeHtml(message)}</span>
     </div>
   `;
 
   document.getElementById("result-key-effects").innerHTML =
     "<li class='text-slate-400'>자료를 불러오는 중...</li>";
 
+  document.getElementById("result-dosage-text").innerText =
+    "복용 안내를 확인하는 중...";
+
   document.getElementById("result-warnings").innerHTML =
     "<div class='text-slate-400'>주의사항 추출 중...</div>";
 
   document.getElementById("result-terms-grid").innerHTML = "";
+
+  const extLinks = document.getElementById("result-external-links");
+  if (extLinks) extLinks.classList.add("hidden");
 }
 
 // ============================================================
 // 7. 분석 결과 표시
 // ============================================================
 
-function renderResult(result, med) {
-  const badge = document.getElementById("result-model-badge");
+function escapeHtml(str) {
+  if (!str) return "";
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
+function renderMultiMedicineBar(currentMed) {
+  const bar = document.getElementById("result-multi-meds-bar");
+  const list = document.getElementById("result-multi-meds-list");
+  const label = document.getElementById("result-multi-meds-label");
+
+  if (!bar || !list) return;
+
+  const meds = AppState.activeMultiMedicines || [];
+  if (meds.length <= 1) {
+    bar.classList.add("hidden");
+    list.innerHTML = "";
+    return;
+  }
+
+  bar.classList.remove("hidden");
+  if (label) {
+    label.innerText = `처방전·약봉투에서 ${meds.length}개의 의약품이 인식되었습니다. 약품을 선택해 확인하세요:`;
+  }
+
+  list.innerHTML = meds.map((med, idx) => {
+    const isActive = currentMed && currentMed.id === med.id;
+    const shortName = med.itemName.split("(")[0];
+    return `
+      <button onclick="switchActiveOcrMedicine('${med.id}')"
+        class="px-3 py-1.5 rounded-lg text-xs font-bold transition border ${
+          isActive
+            ? "bg-sky-600 text-white border-sky-600 shadow-sm"
+            : "bg-white text-sky-800 border-sky-200 hover:bg-sky-100"
+        }">
+        ${idx + 1}. ${escapeHtml(shortName)}
+      </button>
+    `;
+  }).join("");
+}
+
+function switchActiveOcrMedicine(medId) {
+  const med =
+    (AppState.activeMultiMedicines || []).find(m => m.id === medId) ||
+    getMedicineById(medId);
+
+  if (med) {
+    selectMedicine(med, false, AppState.activeMultiMedicines);
+  }
+}
+
+function renderResult(result, med, fallbackTitle = "") {
+  renderMultiMedicineBar(med);
+
+  const badge = document.getElementById("result-model-badge");
   badge.innerText = result.modelLabel || "AI 쉬운 설명";
 
-  if (result.isLiveModel) {
+  if (result.isUnregistered) {
+    badge.className =
+      "px-2.5 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-300";
+  } else if (result.isLiveModel) {
     badge.className =
       "px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300";
   } else {
@@ -440,15 +587,40 @@ function renderResult(result, med) {
   }
 
   document.getElementById("result-medicine-title").innerText =
-    med ? med.itemName : "의약품 쉬운 설명";
+    med ? med.itemName : (fallbackTitle || "의약품 쉬운 설명");
 
   document.getElementById("result-item-category").innerText =
     med
       ? `${med.entpName} | ${med.category} (${med.type})`
-      : "처방전 OCR 텍스트 분석";
+      : (result.isUnregistered
+          ? "데이터베이스 미등록 약물 · 다른 공식 사이트 참고 안내"
+          : "처방전·설명서 텍스트 분석");
 
   document.getElementById("result-summary").innerText =
     result.summary || "";
+
+  const extLinks = document.getElementById("result-external-links");
+  const sources = med?.sources || result.externalSources;
+  if (extLinks && sources) {
+    extLinks.classList.remove("hidden");
+    extLinks.innerHTML = `
+      <span class="font-bold text-slate-600">공식 상세 조회:</span>
+      <a href="${sources.nedrug}" target="_blank" rel="noopener noreferrer"
+        class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-sky-200 text-sky-700 font-semibold hover:bg-sky-50 transition">
+        의약품안전나라(식약처) <i data-lucide="external-link" class="w-3 h-3"></i>
+      </a>
+      <a href="${sources.drugInfo}" target="_blank" rel="noopener noreferrer"
+        class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-indigo-200 text-indigo-700 font-semibold hover:bg-indigo-50 transition">
+        드럭인포(DrugInfo) <i data-lucide="external-link" class="w-3 h-3"></i>
+      </a>
+      <a href="${sources.healthKr}" target="_blank" rel="noopener noreferrer"
+        class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-teal-200 text-teal-700 font-semibold hover:bg-teal-50 transition">
+        약학정보원 <i data-lucide="external-link" class="w-3 h-3"></i>
+      </a>
+    `;
+  } else if (extLinks) {
+    extLinks.classList.add("hidden");
+  }
 
   const effectsContainer =
     document.getElementById("result-key-effects");
@@ -457,7 +629,7 @@ function renderResult(result, med) {
     <li class="flex items-start gap-2.5">
       <i data-lucide="check"
         class="w-4 h-4 text-teal-600 shrink-0 mt-1"></i>
-      <span>${effect}</span>
+      <span>${escapeHtml(effect)}</span>
     </li>
   `).join("");
 
@@ -471,7 +643,7 @@ function renderResult(result, med) {
     <div class="p-3 bg-amber-50/70 border border-amber-200 rounded-xl text-amber-950 font-medium text-xs sm:text-sm flex items-start gap-2">
       <i data-lucide="alert-circle"
         class="w-4 h-4 text-amber-600 shrink-0 mt-0.5"></i>
-      <span>${warning}</span>
+      <span>${escapeHtml(warning)}</span>
     </div>
   `).join("");
 
@@ -480,10 +652,14 @@ function renderResult(result, med) {
 
   if (result.termsExplained && result.termsExplained.length > 0) {
     termsContainer.innerHTML = result.termsExplained.map(term => `
-      <button onclick="showTermDetail('${term.term}', '${term.meaning}', '${term.detail || ""}')"
-        class="px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 text-xs font-semibold flex items-center gap-1.5 transition">
+      <button type="button"
+        class="result-term-btn px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 text-xs font-semibold flex items-center gap-1.5 transition"
+        data-term="${escapeHtml(term.term)}"
+        data-simple="${escapeHtml(term.meaning)}"
+        data-desc="${escapeHtml(term.detail || "")}"
+        data-category="${escapeHtml(term.category || "의약 전문용어")}">
         <i data-lucide="info" class="w-3.5 h-3.5 text-indigo-600"></i>
-        <span><strong>${term.term}</strong>: ${term.meaning}</span>
+        <span><strong>${escapeHtml(term.term)}</strong>: ${escapeHtml(term.meaning)}</span>
       </button>
     `).join("");
   } else {
@@ -533,24 +709,24 @@ function renderCompareView(result, med, rawUserText = "") {
     effOfficial.innerHTML =
       highlightMedicalTerms(rawUserText || "입력된 원문");
 
-    dosOfficial.innerText = "원문 미제공";
-    preOfficial.innerText = "원문 미제공";
+    dosOfficial.innerText = "데이터베이스에 없는 약물입니다. 다른 사이트를 참고해주십시오.";
+    preOfficial.innerText = "데이터베이스에 없는 약물입니다. 다른 사이트를 참고해주십시오.";
   }
 
   effEasy.innerHTML = `
-    <p class="font-bold text-sky-900 mb-2">${result.summary || ""}</p>
+    <p class="font-bold text-sky-900 mb-2">${escapeHtml(result.summary || "")}</p>
     <ul class="space-y-1 list-disc list-inside text-xs sm:text-sm text-slate-700">
-      ${(result.keyEffects || []).map(effect => `<li>${effect}</li>`).join("")}
+      ${(result.keyEffects || []).map(effect => `<li>${escapeHtml(effect)}</li>`).join("")}
     </ul>
   `;
 
   dosEasy.innerHTML =
-    `<p class="text-xs sm:text-sm text-slate-800">${result.safeDosage || ""}</p>`;
+    `<p class="text-xs sm:text-sm text-slate-800">${escapeHtml(result.safeDosage || "")}</p>`;
 
   preEasy.innerHTML = `
     <div class="space-y-1.5 text-xs sm:text-sm">
       ${(result.warnings || []).map(warning =>
-        `<div class="font-medium text-amber-900">${warning}</div>`
+        `<div class="font-medium text-amber-900">${escapeHtml(warning)}</div>`
       ).join("")}
     </div>
   `;
@@ -605,10 +781,12 @@ function processImageFile(file) {
   const reader = new FileReader();
 
   reader.onload = event => {
-    // 새 이미지 업로드 시 이전 결과와 약품 선택 초기화
     AppState.selectedMedicine = null;
     AppState.analysisResult = null;
     AppState.ocrRawText = "";
+    AppState.ocrMatchedMedicines = [];
+    AppState.ocrDetectedDrugLines = [];
+    AppState.activeMultiMedicines = [];
 
     runOCR(event.target.result);
   };
@@ -663,7 +841,6 @@ async function runOCR(imageSource) {
   percentText.innerText = "5%";
 
   try {
-    // 전역 OCR 객체 확인
     const engine = window.OCREngine;
 
     if (!engine || typeof engine.recognize !== "function") {
@@ -700,11 +877,10 @@ async function runOCR(imageSource) {
       );
     }
 
-    // OCR 원문 저장
     AppState.ocrRawText = recognizedText;
-
-    // 기존 선택 의약품을 유지하지 않음
     AppState.selectedMedicine = null;
+    AppState.ocrMatchedMedicines = ocrResult.parsedMedicines || [];
+    AppState.ocrDetectedDrugLines = ocrResult.detectedDrugLines || [];
 
     textOutput.value = recognizedText;
 
@@ -714,31 +890,41 @@ async function runOCR(imageSource) {
 
     resultBox.classList.remove("hidden");
 
-    // OCR에서 찾아낸 의약품 후보 표시
-    const matchedMedicines =
-      ocrResult.parsedMedicines || [];
+    const matchedMedicines = AppState.ocrMatchedMedicines;
+    const detectedLines = AppState.ocrDetectedDrugLines;
 
     if (matchedMedicines.length > 0) {
       matchedBox.innerHTML = `
-        <div class="font-bold text-emerald-700">
-          의약품 데이터베이스에서 후보를 찾았습니다.
+        <div class="font-bold text-emerald-800">
+          의약품 데이터베이스에서 ${matchedMedicines.length}개의 약품 후보를 찾았습니다! (클릭 시 바로 설명 보기)
         </div>
-        <div class="mt-2 space-y-1">
+        <div class="mt-2 flex flex-wrap gap-2">
           ${matchedMedicines.map(medicine => `
-            <p class="text-sm text-emerald-800">
-              ${medicine.itemName}
-            </p>
+            <button type="button" onclick="openMatchedOcrMedicine('${medicine.id}')"
+              class="px-3 py-1.5 rounded-lg bg-white border border-emerald-300 hover:bg-emerald-100 text-emerald-900 text-xs font-bold shadow-sm transition">
+              ${escapeHtml(medicine.itemName)}
+            </button>
           `).join("")}
         </div>
-        <p class="text-xs text-slate-500 mt-2">
-          후보 목록은 자동 매칭 결과이며, 처방 내용과 일치하는지 확인해야 합니다.
-        </p>
+      `;
+    } else if (detectedLines.length > 0) {
+      matchedBox.innerHTML = `
+        <div class="font-bold text-amber-800">
+          데이터베이스에 없는 약물입니다. 다른 사이트를 참고해주십시오.
+        </div>
+        <div class="mt-2 flex flex-wrap gap-2">
+          ${detectedLines.map((line, idx) => `
+            <button type="button" onclick="analyzeDetectedDrugLine(${idx})"
+              class="px-3 py-1.5 rounded-lg bg-white border border-amber-300 hover:bg-amber-100 text-amber-900 text-xs font-bold shadow-sm transition">
+              ${escapeHtml(line)}
+            </button>
+          `).join("")}
+        </div>
       `;
     } else {
       matchedBox.innerHTML = `
-        <p class="text-sm text-slate-600">
-          데이터베이스에서 일치하는 의약품을 찾지 못했습니다.
-          인식된 원문을 확인한 뒤 AI 분석을 진행할 수 있습니다.
+        <p class="text-sm text-amber-800 font-semibold">
+          데이터베이스에 없는 약물입니다. 다른 사이트를 참고해주십시오.
         </p>
       `;
     }
@@ -762,24 +948,61 @@ async function runOCR(imageSource) {
   }
 }
 
+function openMatchedOcrMedicine(medId) {
+  const med = getMedicineById(medId);
+  if (med) {
+    selectMedicine(med, true, AppState.ocrMatchedMedicines);
+  }
+}
+
+function analyzeDetectedDrugLine(idx) {
+  const line = (AppState.ocrDetectedDrugLines || [])[idx];
+  if (line) {
+    AppState.activeMultiMedicines = [];
+    showUnregisteredDrugResult(line);
+  }
+}
+
 // ============================================================
 // 11. OCR 결과 분석
 // ============================================================
 
 function analyzeFromOcr() {
   const text =
-    document.getElementById("ocr-extracted-text").value ||
-    AppState.ocrRawText;
+    (document.getElementById("ocr-extracted-text").value ||
+    AppState.ocrRawText || "").trim();
 
-  if (!text.trim()) {
+  if (!text) {
     alert("인식된 텍스트가 없습니다.");
     return;
   }
 
-  // 중요: 기존에 선택된 타이레놀 등의 의약품을 분석하지 않음
-  AppState.selectedMedicine = null;
+  const engine = window.OCREngine;
 
-  // OCR로 읽은 처방전 원문 전체를 AI에 전달
+  const matchedMedicines =
+    engine && typeof engine.extractMedicineCandidates === "function"
+      ? engine.extractMedicineCandidates(text)
+      : (AppState.ocrMatchedMedicines || []);
+
+  const detectedDrugLines =
+    engine && typeof engine.extractDrugNameLines === "function"
+      ? engine.extractDrugNameLines(text)
+      : (AppState.ocrDetectedDrugLines || []);
+
+  AppState.ocrMatchedMedicines = matchedMedicines;
+  AppState.ocrDetectedDrugLines = detectedDrugLines;
+
+  if (matchedMedicines.length > 0) {
+    selectMedicine(matchedMedicines[0], true, matchedMedicines);
+    return;
+  }
+
+  AppState.activeMultiMedicines = [];
+  if (detectedDrugLines.length > 0) {
+    showUnregisteredDrugResult(detectedDrugLines[0]);
+    return;
+  }
+
   analyzeCustomQuery(text);
 }
 
@@ -791,6 +1014,9 @@ function resetOcr() {
   document.getElementById("file-input").value = "";
 
   AppState.ocrRawText = "";
+  AppState.ocrMatchedMedicines = [];
+  AppState.ocrDetectedDrugLines = [];
+  AppState.activeMultiMedicines = [];
   AppState.selectedMedicine = null;
   AppState.analysisResult = null;
 }
@@ -839,16 +1065,31 @@ function loadSampleImage(type) {
 
   if (type === "tylenol") {
     ctx.fillText("1. 타이레놀정 500mg", 30, 165);
+    ctx.font = "14px sans-serif";
+    ctx.fillStyle = "#334155";
+    ctx.fillText("용법: 처방된 용법에 따라 복용", 30, 215);
+    ctx.fillText("주의사항: 의약품 설명서를 확인하세요.", 30, 245);
   } else if (type === "ezn6") {
     ctx.fillText("1. 이지엔6애니연질캡슐", 30, 165);
+    ctx.font = "14px sans-serif";
+    ctx.fillStyle = "#334155";
+    ctx.fillText("용법: 1일 3회 식후 복용", 30, 215);
+    ctx.fillText("주의사항: 식사 후 물과 함께 복용하세요.", 30, 245);
+  } else if (type === "multi") {
+    ctx.fillText("1. 록소닌정 60mg", 30, 162);
+    ctx.fillText("2. 무코스타정 100mg", 30, 192);
+    ctx.fillText("3. 오구멘틴정 625mg", 30, 222);
+    ctx.font = "14px sans-serif";
+    ctx.fillStyle = "#334155";
+    ctx.fillText("용법: 1일 3회 식후 30분 복용 (5일분)", 30, 260);
+    ctx.fillText("주의사항: 항생제는 처방 일수까지 끝까지 복용하세요.", 30, 288);
   } else {
     ctx.fillText("1. 탁센연질캡슐", 30, 165);
+    ctx.font = "14px sans-serif";
+    ctx.fillStyle = "#334155";
+    ctx.fillText("용법: 12시간 간격 식후 복용", 30, 215);
+    ctx.fillText("주의사항: 공복 복용을 피하세요.", 30, 245);
   }
-
-  ctx.font = "14px sans-serif";
-  ctx.fillStyle = "#334155";
-  ctx.fillText("용법: 처방된 용법에 따라 복용", 30, 205);
-  ctx.fillText("주의사항: 의약품 설명서를 확인하세요.", 30, 235);
 
   runOCR(canvas.toDataURL("image/png"));
 }
@@ -859,14 +1100,14 @@ function loadSampleImage(type) {
 
 function setupMedicalTermClickDelegation() {
   document.addEventListener("click", event => {
-    const termSpan = event.target.closest(".medical-term");
+    const termTrigger = event.target.closest(".medical-term, .result-term-btn");
 
-    if (termSpan) {
+    if (termTrigger) {
       showTermDetail(
-        termSpan.dataset.term,
-        termSpan.dataset.simple,
-        termSpan.dataset.desc,
-        termSpan.dataset.category || "의약 전문용어"
+        termTrigger.dataset.term,
+        termTrigger.dataset.simple,
+        termTrigger.dataset.desc,
+        termTrigger.dataset.category || "의약 전문용어"
       );
     }
   });
@@ -885,7 +1126,7 @@ function showTermDetail(
 
   document.getElementById("modal-term-desc").innerText =
     desc ||
-    MEDICAL_TERMS_DICTIONARY[term]?.detail ||
+    (typeof MEDICAL_TERMS_DICTIONARY !== "undefined" && MEDICAL_TERMS_DICTIONARY[term]?.detail) ||
     "의약 전문용어 설명입니다.";
 
   document.getElementById("modal-term-category").innerText =
@@ -914,9 +1155,13 @@ function openApiModal() {
   const modal = document.getElementById("api-modal");
   const input = document.getElementById("input-api-key");
 
-  input.value = window.AIService.getApiKey();
+  if (input && window.AIService) {
+    input.value = window.AIService.getApiKey();
+  }
 
-  modal.classList.remove("hidden");
+  if (modal) {
+    modal.classList.remove("hidden");
+  }
 }
 
 function closeApiModal(event) {
@@ -943,13 +1188,12 @@ function saveApiKey() {
   alert(
     key
       ? "Gemini API 키가 저장되었습니다."
-      : "API 키가 삭제되었습니다. 무료 로컬 RAG 모드로 전환됩니다."
+      : "API 키가 삭제되었습니다."
   );
 }
 
 function clearApiKey() {
   window.AIService.setApiKey("");
-
   document.getElementById("input-api-key").value = "";
 
   updateApiStatusBadge();
@@ -965,12 +1209,10 @@ function updateApiStatusBadge() {
 
   if (window.AIService.hasApiKey()) {
     badge.innerText = "Gemini AI 연동됨";
-
     badge.parentElement.className =
       "px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-700 text-xs font-semibold flex items-center gap-1.5 transition";
   } else {
     badge.innerText = "무료 로컬 RAG 모드";
-
     badge.parentElement.className =
       "px-3 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-300 text-sky-700 text-xs font-semibold flex items-center gap-1.5 transition";
   }
