@@ -32,6 +32,9 @@ document.addEventListener("DOMContentLoaded", () => {
   updateApiStatusBadge();
   setupMedicalTermClickDelegation();
   setupDragAndDrop();
+
+  // 기본 의약품을 자동 선택하지 않음.
+  // OCR에서 인식한 처방전의 약품 정보와 혼동되는 것을 방지.
 });
 
 // ============================================================
@@ -295,13 +298,14 @@ function handleNameSearchInput(value) {
   list.classList.remove("hidden");
 
   if (!results.length) {
+    const safeVal = escapeHtml(trimmed);
     list.innerHTML = `
-      <div onclick="executeSearch()" class="p-3.5 hover:bg-amber-50 cursor-pointer transition text-center space-y-1">
-        <div class="text-xs font-bold text-amber-800">
-          데이터베이스에 없는 약물입니다. 다른 사이트를 참고해주십시오.
+      <div onclick="executeSearch()" class="p-3 hover:bg-sky-50 cursor-pointer transition text-center space-y-1">
+        <div class="text-xs font-bold text-sky-700">
+          '${safeVal}' 성분 분석 · 의약품안전나라 / 드럭인포에서 바로 조회하기
         </div>
         <div class="text-[11px] text-slate-500">
-          클릭하거나 검색 버튼을 누르시면 의약품안전나라 · 드럭인포 · 약학정보원 바로가기를 안내합니다.
+          Enter를 누르거나 여기를 클릭하면 AI·성분 분석 및 공식 검색 링크를 제공합니다.
         </div>
       </div>
     `;
@@ -354,51 +358,9 @@ function executeSearch() {
   if (results.length > 0) {
     selectMedicine(results[0], true);
   } else {
-    showUnregisteredDrugResult(query);
+    // 내장 DB에 없어도 성분 지식베이스 / 식약처 공공API / Gemini AI / 공식 사이트 링크로 즉시 안내
+    analyzeDrugQuery(query);
   }
-}
-
-/**
- * 데이터베이스에 없는 약물일 때 명확한 안내 문구 및 공식 사이트 링크 표시
- */
-function showUnregisteredDrugResult(drugName) {
-  const searchKeyword =
-    typeof stripFormulationSuffix === "function"
-      ? (stripFormulationSuffix(drugName) || drugName)
-      : drugName;
-
-  const externalSources =
-    typeof buildDrugSources === "function"
-      ? buildDrugSources(searchKeyword)
-      : {
-          nedrug: "https://nedrug.mfds.go.kr/searchDrug",
-          drugInfo: `https://www.druginfo.co.kr/search/search_result.aspx?product=${encodeURIComponent(searchKeyword)}`,
-          healthKr: `https://www.health.kr/searchDrug/search_total_result.asp?search_word=${encodeURIComponent(searchKeyword)}`
-        };
-
-  const notFoundResult = {
-    isUnregistered: true,
-    isLiveModel: false,
-    modelLabel: "미등록 의약품 안내",
-    summary: "데이터베이스에 없는 약물입니다. 다른 사이트를 참고해주십시오.",
-    keyEffects: [
-      `입력하신 '${drugName}'은(는) 현재 내장된 의약품 데이터베이스에 등록되어 있지 않습니다.`,
-      "상단의 [공식 상세 조회] 버튼(의약품안전나라, 드럭인포, 약학정보원)을 누르시면 해당 약품의 허가 정보와 효능·용법을 확인하실 수 있습니다."
-    ],
-    safeDosage: "데이터베이스에 없는 약물입니다. 병원·약국의 복약지도서나 의약품안전나라·약학정보원 등 다른 공식 사이트를 참고해주십시오.",
-    warnings: [
-      "데이터베이스에 없는 약물입니다. 임의로 복용하지 마시고 다른 사이트(의약품안전나라, 약학정보원, 드럭인포)를 참고하거나 의사·약사에게 문의해주십시오."
-    ],
-    termsExplained: [],
-    externalSources
-  };
-
-  AppState.selectedMedicine = null;
-  AppState.analysisResult = notFoundResult;
-
-  navigateTo("result");
-  renderResult(notFoundResult, null, drugName);
-  renderCompareView(notFoundResult, null, drugName);
 }
 
 function fillSampleSentence() {
@@ -425,6 +387,31 @@ async function executeCustomTextAnalysis() {
 // ============================================================
 // 6. AI 분석
 // ============================================================
+
+async function analyzeDrugQuery(drugName, rawContextText = "") {
+  navigateTo("result");
+  showLoadingResult(`'${drugName}' 의약품 정보를 조회 및 분석 중입니다...`);
+
+  try {
+    const result = await window.AIService.analyzeAndSimplify({
+      medicineName: drugName,
+      queryText: rawContextText || drugName,
+      medicineObj: null,
+      isCustomText: false
+    });
+
+    const resolvedMed = result.medicine || null;
+    AppState.selectedMedicine = resolvedMed;
+    AppState.analysisResult = result;
+
+    renderResult(result, resolvedMed, drugName);
+    renderCompareView(result, resolvedMed, rawContextText || drugName);
+
+  } catch (error) {
+    console.error("의약품 조회/분석 오류:", error);
+    alert("분석 중 오류가 발생했습니다: " + error.message);
+  }
+}
 
 async function analyzeCustomQuery(text) {
   navigateTo("result");
@@ -575,10 +562,7 @@ function renderResult(result, med, fallbackTitle = "") {
   const badge = document.getElementById("result-model-badge");
   badge.innerText = result.modelLabel || "AI 쉬운 설명";
 
-  if (result.isUnregistered) {
-    badge.className =
-      "px-2.5 py-1 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-300";
-  } else if (result.isLiveModel) {
+  if (result.isLiveModel) {
     badge.className =
       "px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300";
   } else {
@@ -592,13 +576,14 @@ function renderResult(result, med, fallbackTitle = "") {
   document.getElementById("result-item-category").innerText =
     med
       ? `${med.entpName} | ${med.category} (${med.type})`
-      : (result.isUnregistered
-          ? "데이터베이스 미등록 약물 · 다른 공식 사이트 참고 안내"
+      : (fallbackTitle && fallbackTitle !== "설명서 문장 분석"
+          ? "성분·AI 분석 및 공식 포털 조회"
           : "처방전·설명서 텍스트 분석");
 
   document.getElementById("result-summary").innerText =
     result.summary || "";
 
+  // 의약품안전나라 / 드럭인포 / 약학정보원 바로가기 링크 표시
   const extLinks = document.getElementById("result-external-links");
   const sources = med?.sources || result.externalSources;
   if (extLinks && sources) {
@@ -709,8 +694,8 @@ function renderCompareView(result, med, rawUserText = "") {
     effOfficial.innerHTML =
       highlightMedicalTerms(rawUserText || "입력된 원문");
 
-    dosOfficial.innerText = "데이터베이스에 없는 약물입니다. 다른 사이트를 참고해주십시오.";
-    preOfficial.innerText = "데이터베이스에 없는 약물입니다. 다른 사이트를 참고해주십시오.";
+    dosOfficial.innerText = "원문 미제공 (의약품안전나라·드럭인포 원문 링크 참조)";
+    preOfficial.innerText = "원문 미제공";
   }
 
   effEasy.innerHTML = `
@@ -877,6 +862,7 @@ async function runOCR(imageSource) {
       );
     }
 
+    // OCR 원문 및 인식된 약품 후보 저장
     AppState.ocrRawText = recognizedText;
     AppState.selectedMedicine = null;
     AppState.ocrMatchedMedicines = ocrResult.parsedMedicines || [];
@@ -906,25 +892,32 @@ async function runOCR(imageSource) {
             </button>
           `).join("")}
         </div>
+        <p class="text-[11px] text-emerald-700 mt-2">
+          아래 버튼을 누르시면 인식된 약품의 쉬운 설명·복용법·주의사항 화면으로 이동합니다.
+        </p>
       `;
     } else if (detectedLines.length > 0) {
       matchedBox.innerHTML = `
-        <div class="font-bold text-amber-800">
-          데이터베이스에 없는 약물입니다. 다른 사이트를 참고해주십시오.
+        <div class="font-bold text-sky-800">
+          인식된 약품명 후보 (내장 DB 미등록 약품):
         </div>
         <div class="mt-2 flex flex-wrap gap-2">
           ${detectedLines.map((line, idx) => `
             <button type="button" onclick="analyzeDetectedDrugLine(${idx})"
-              class="px-3 py-1.5 rounded-lg bg-white border border-amber-300 hover:bg-amber-100 text-amber-900 text-xs font-bold shadow-sm transition">
+              class="px-3 py-1.5 rounded-lg bg-white border border-sky-300 hover:bg-sky-100 text-sky-900 text-xs font-bold shadow-sm transition">
               ${escapeHtml(line)}
             </button>
           `).join("")}
         </div>
+        <p class="text-xs text-slate-600 mt-2">
+          위 약품명을 클릭하거나 아래 버튼을 누르시면 성분·계열 분석 및 의약품안전나라·드럭인포 조회로 연결합니다. (글자가 잘못 인식되었다면 위 입력창에서 수정 후 누르세요)
+        </p>
       `;
     } else {
       matchedBox.innerHTML = `
-        <p class="text-sm text-amber-800 font-semibold">
-          데이터베이스에 없는 약물입니다. 다른 사이트를 참고해주십시오.
+        <p class="text-sm text-slate-600">
+          데이터베이스에서 일치하는 의약품을 찾지 못했습니다.
+          인식된 원문을 수정하거나 확인한 뒤 AI 분석을 진행할 수 있습니다.
         </p>
       `;
     }
@@ -957,9 +950,10 @@ function openMatchedOcrMedicine(medId) {
 
 function analyzeDetectedDrugLine(idx) {
   const line = (AppState.ocrDetectedDrugLines || [])[idx];
+  const text = (document.getElementById("ocr-extracted-text").value || AppState.ocrRawText || "").trim();
   if (line) {
     AppState.activeMultiMedicines = [];
-    showUnregisteredDrugResult(line);
+    analyzeDrugQuery(line, text);
   }
 }
 
@@ -979,6 +973,7 @@ function analyzeFromOcr() {
 
   const engine = window.OCREngine;
 
+  // 사용자가 텍스트 박스를 직접 수정했을 수 있으므로 현재 텍스트 기준으로 재매칭
   const matchedMedicines =
     engine && typeof engine.extractMedicineCandidates === "function"
       ? engine.extractMedicineCandidates(text)
@@ -992,17 +987,20 @@ function analyzeFromOcr() {
   AppState.ocrMatchedMedicines = matchedMedicines;
   AppState.ocrDetectedDrugLines = detectedDrugLines;
 
+  // 1) DB에서 매칭된 약품이 있으면 해당 약품(단일 또는 다중)을 정확히 분석·표시!
   if (matchedMedicines.length > 0) {
     selectMedicine(matchedMedicines[0], true, matchedMedicines);
     return;
   }
 
+  // 2) DB 미등록 약품명 줄이 추출되었으면 '처방전' 헤더가 아닌 실제 약품명으로 조회/분석!
   AppState.activeMultiMedicines = [];
   if (detectedDrugLines.length > 0) {
-    showUnregisteredDrugResult(detectedDrugLines[0]);
+    analyzeDrugQuery(detectedDrugLines[0], text);
     return;
   }
 
+  // 3) 일반 문장인 경우 원문 텍스트 분석
   analyzeCustomQuery(text);
 }
 
@@ -1126,7 +1124,7 @@ function showTermDetail(
 
   document.getElementById("modal-term-desc").innerText =
     desc ||
-    (typeof MEDICAL_TERMS_DICTIONARY !== "undefined" && MEDICAL_TERMS_DICTIONARY[term]?.detail) ||
+    MEDICAL_TERMS_DICTIONARY[term]?.detail ||
     "의약 전문용어 설명입니다.";
 
   document.getElementById("modal-term-category").innerText =
@@ -1148,20 +1146,20 @@ function closeTermModal(event) {
 }
 
 // ============================================================
-// 14. Gemini API 키 설정
+// 14. Gemini API & 식약처 공공 API 키 설정
 // ============================================================
 
 function openApiModal() {
   const modal = document.getElementById("api-modal");
   const input = document.getElementById("input-api-key");
+  const mfdsInput = document.getElementById("input-mfds-api-key");
 
-  if (input && window.AIService) {
-    input.value = window.AIService.getApiKey();
+  input.value = window.AIService.getApiKey();
+  if (mfdsInput) {
+    mfdsInput.value = window.AIService.getMfdsApiKey();
   }
 
-  if (modal) {
-    modal.classList.remove("hidden");
-  }
+  modal.classList.remove("hidden");
 }
 
 function closeApiModal(event) {
@@ -1178,23 +1176,34 @@ function closeApiModal(event) {
 
 function saveApiKey() {
   const input = document.getElementById("input-api-key");
+  const mfdsInput = document.getElementById("input-mfds-api-key");
   const key = input.value.trim();
+  const mfdsKey = mfdsInput ? mfdsInput.value.trim() : "";
 
   window.AIService.setApiKey(key);
+  if (typeof window.AIService.setMfdsApiKey === "function") {
+    window.AIService.setMfdsApiKey(mfdsKey);
+  }
 
   updateApiStatusBadge();
   closeApiModal();
 
   alert(
-    key
-      ? "Gemini API 키가 저장되었습니다."
-      : "API 키가 삭제되었습니다."
+    key || mfdsKey
+      ? "API 설정이 저장되었습니다."
+      : "API 키가 삭제되었습니다. 무료 로컬 RAG 모드로 전환됩니다."
   );
 }
 
 function clearApiKey() {
   window.AIService.setApiKey("");
+  if (typeof window.AIService.setMfdsApiKey === "function") {
+    window.AIService.setMfdsApiKey("");
+  }
+
   document.getElementById("input-api-key").value = "";
+  const mfdsInput = document.getElementById("input-mfds-api-key");
+  if (mfdsInput) mfdsInput.value = "";
 
   updateApiStatusBadge();
   closeApiModal();
@@ -1207,10 +1216,23 @@ function updateApiStatusBadge() {
 
   if (!badge || !window.AIService) return;
 
-  if (window.AIService.hasApiKey()) {
+  const hasGemini = window.AIService.hasApiKey();
+  const hasMfds =
+    typeof window.AIService.hasMfdsApiKey === "function" &&
+    window.AIService.hasMfdsApiKey();
+
+  if (hasGemini && hasMfds) {
+    badge.innerText = "AI + 식약처API 연동";
+    badge.parentElement.className =
+      "px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-700 text-xs font-semibold flex items-center gap-1.5 transition";
+  } else if (hasGemini) {
     badge.innerText = "Gemini AI 연동됨";
     badge.parentElement.className =
       "px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-700 text-xs font-semibold flex items-center gap-1.5 transition";
+  } else if (hasMfds) {
+    badge.innerText = "식약처 API 연동됨";
+    badge.parentElement.className =
+      "px-3 py-1.5 rounded-lg bg-teal-50 hover:bg-teal-100 border border-teal-300 text-teal-700 text-xs font-semibold flex items-center gap-1.5 transition";
   } else {
     badge.innerText = "무료 로컬 RAG 모드";
     badge.parentElement.className =

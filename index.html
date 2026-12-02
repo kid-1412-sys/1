@@ -183,10 +183,16 @@
             <i data-lucide="flame" class="w-5 h-5 text-amber-500"></i>
             자주 찾는 대표 의약품 (원클릭 쉬운 설명 체험)
           </h2>
-          <span class="text-xs text-slate-500">식약처 e약은요 공식 표준 데이터</span>
+          <span id="home-db-count-badge" class="text-xs text-slate-500">식약처 · 드럭인포 공식 연계</span>
         </div>
         <div id="quick-medicines-grid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
           <!-- JS로 동적 생성 -->
+        </div>
+        <div id="quick-medicines-toggle-wrap" class="text-center pt-1">
+          <button id="btn-toggle-all-medicines" onclick="toggleShowAllQuickMedicines()"
+            class="px-4 py-2 rounded-xl bg-white hover:bg-sky-50 border border-slate-200 text-xs font-semibold text-sky-700 shadow-sm transition">
+            등록된 전체 의약품 더 보기
+          </button>
         </div>
       </div>
 
@@ -350,6 +356,10 @@
               class="px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-sky-50 text-xs font-semibold text-slate-700 transition">
               샘플 3: 탁센 안내문
             </button>
+            <button onclick="loadSampleImage('multi')"
+              class="px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-sky-50 text-xs font-semibold text-slate-700 transition">
+              샘플 4: 복합 처방전 (다중 약품)
+            </button>
           </div>
         </div>
 
@@ -402,6 +412,16 @@
 
     <!-- 4. AI 분석 결과 화면 (#view-result) -->
     <section id="view-result" class="view-panel hidden space-y-6">
+      <!-- 처방전 다중 의약품 전환 바 (2개 이상 약품 인식 시 표시) -->
+      <div id="result-multi-meds-bar"
+        class="hidden bg-sky-50 border border-sky-200 rounded-2xl p-3.5 space-y-2">
+        <div class="text-xs font-bold text-sky-900 flex items-center gap-1.5">
+          <i data-lucide="layers" class="w-4 h-4 text-sky-600"></i>
+          <span id="result-multi-meds-label">처방전에서 여러 의약품이 인식되었습니다. 약품을 선택해 확인하세요:</span>
+        </div>
+        <div id="result-multi-meds-list" class="flex flex-wrap gap-2"></div>
+      </div>
+
       <!-- 상단 컨트롤 및 상태 배지 -->
       <div
         class="flex flex-wrap items-center justify-between gap-4 bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
@@ -443,6 +463,9 @@
         <p id="result-summary" class="text-lg sm:text-2xl font-extrabold text-slate-900 leading-snug">
           약을 선택하거나 분석을 요청하시면 쉬운 요약이 표시됩니다.
         </p>
+        <div id="result-external-links" class="hidden pt-2 border-t border-sky-100 flex flex-wrap items-center gap-2 text-xs">
+          <!-- JS로 의약품안전나라·드럭인포·약학정보원 바로가기 동적 주입 -->
+        </div>
       </div>
 
       <!-- 쉬운 주요 효능 / 효과 그리드 -->
@@ -629,15 +652,21 @@
 
           <div class="card-soft p-6 space-y-3">
             <span class="text-xs font-bold text-indigo-700 bg-indigo-100 px-2.5 py-1 rounded-full">출처 3</span>
-            <h3 class="font-bold text-lg text-slate-900">약학정보원 복약정보</h3>
-            <p class="text-xs text-slate-500">health.kr/drug-info/medication</p>
+            <h3 class="font-bold text-lg text-slate-900">드럭인포 · 약학정보원</h3>
+            <p class="text-xs text-slate-500">druginfo.co.kr / health.kr</p>
             <p class="text-sm text-slate-600 leading-relaxed">
-              대한약사회 산하 약학정보원의 전문 복약지도 가이드와 음식 상호작용 지침을 참고합니다.
+              드럭인포 의약품 데이터베이스 및 대한약사회 약학정보원의 복약지도·약물 상호작용 가이드를 연계 제공합니다.
             </p>
-            <a href="https://www.health.kr/drug-info/medication" target="_blank" rel="noopener noreferrer"
-              class="inline-flex items-center gap-1 text-xs font-bold text-indigo-600 hover:underline pt-2">
-              공식 웹사이트 바로가기 <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
-            </a>
+            <div class="flex flex-wrap gap-3 pt-2">
+              <a href="https://www.druginfo.co.kr/search/search_main.aspx" target="_blank" rel="noopener noreferrer"
+                class="inline-flex items-center gap-1 text-xs font-bold text-indigo-600 hover:underline">
+                드럭인포 바로가기 <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
+              </a>
+              <a href="https://www.health.kr/drug-info/medication" target="_blank" rel="noopener noreferrer"
+                class="inline-flex items-center gap-1 text-xs font-bold text-indigo-600 hover:underline">
+                약학정보원 바로가기 <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
+              </a>
+            </div>
           </div>
         </div>
 
@@ -735,6 +764,12 @@
       <div class="space-y-2">
         <label class="block text-xs font-bold text-slate-700">Gemini API Key:</label>
         <input type="password" id="input-api-key" placeholder="AIzaSy..."
+          class="w-full p-3 rounded-xl border border-slate-300 text-sm focus:border-sky-500 focus:outline-none font-mono" />
+      </div>
+
+      <div class="space-y-2">
+        <label class="block text-xs font-bold text-slate-700">식약처 e약은요 공공데이터 API Key (선택 - 실시간 공식 DB 조회용):</label>
+        <input type="password" id="input-mfds-api-key" placeholder="공공데이터포털(data.go.kr) 일반 인증키 (선택)"
           class="w-full p-3 rounded-xl border border-slate-300 text-sm focus:border-sky-500 focus:outline-none font-mono" />
       </div>
 
