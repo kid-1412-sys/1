@@ -1,7 +1,7 @@
 
 /**
  * AI 의약품 정보 쉬운 설명 서비스 - 메인 애플리케이션 컨트롤러
- * 
+ *
  * GitHub Pages 완벽 호환 클라이언트 사이드 단일 페이지 웹앱 (SPA)
  */
 
@@ -186,7 +186,7 @@ function renderQuickMedicines() {
     const shortName = med.itemName.split("(")[0];
     const subName = med.itemName.includes("(") ? med.itemName.substring(med.itemName.indexOf("(")) : "";
     return `
-      <div onclick="handleQuickSelect('${med.id}')" 
+      <div onclick="handleQuickSelect('${med.id}')"
         class="card-soft p-3.5 cursor-pointer hover:border-sky-400 group transition flex flex-col justify-between">
         <div>
           <div class="flex items-center justify-between mb-1">
@@ -414,7 +414,7 @@ function renderResult(result, med) {
   const termsContainer = document.getElementById("result-terms-grid");
   if (result.termsExplained && result.termsExplained.length > 0) {
     termsContainer.innerHTML = result.termsExplained.map(t => `
-      <button onclick="showTermDetail('${t.term}', '${t.meaning}', '${t.detail || ''}')" 
+      <button onclick="showTermDetail('${t.term}', '${t.meaning}', '${t.detail || ''}')"
         class="px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 text-xs font-semibold flex items-center gap-1.5 transition">
         <i data-lucide="info" class="w-3.5 h-3.5 text-indigo-600"></i>
         <span><strong>${t.term}</strong>: ${t.meaning}</span>
@@ -618,7 +618,17 @@ async function runOCR(imageSource) {
   percentText.innerText = "5%";
 
   try {
-    const ocrResult = await OCREngine.recognize(imageSource, (m) => {
+    // window에 등록된 실제 OCR 객체를 명시적으로 호출
+    if (
+      !window.OCREngine ||
+      typeof window.OCREngine.recognize !== "function"
+    ) {
+      throw new Error(
+        "OCR 엔진을 찾을 수 없습니다. ocr.js 파일과 스크립트 연결을 확인해 주세요."
+      );
+    }
+
+    const ocrResult = await window.OCREngine.recognize(imageSource, (m) => {
       if (m.status === "recognizing text") {
         const pct = Math.round((m.progress || 0) * 100);
         progressBar.style.width = `${pct}%`;
@@ -657,8 +667,9 @@ async function runOCR(imageSource) {
       lucide.createIcons();
     }
   } catch (err) {
+    console.error("OCR 오류:", err);
     statusText.innerText = "OCR 인식 중 오류 발생: " + err.message;
-    alert("이미지에서 글자를 읽는 중 오류가 발생했습니다. 선명한 사진을 올려주세요.");
+    alert("이미지에서 글자를 읽는 중 오류가 발생했습니다: " + err.message);
   }
 }
 
